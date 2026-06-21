@@ -1,0 +1,37 @@
+{
+  "id": "FEAT-001",
+  "type": "feat",
+  "description": "Project scaffolding - Initialize Next.js 14 project with TypeScript, Tailwind CSS, Prisma, NextAuth.js, and all core dependencies. Set up the complete project structure including configuration files, Docker Compose for local development, and environment setup.",
+  "status": "in_progress",
+  "steps": [
+    "Initialize a Next.js 14 project with TypeScript and App Router in the current directory (use --no-git since .git exists). Use src/ directory structure.",
+    "Install all dependencies: prisma, @prisma/client, next-auth, bcryptjs, zod, @tanstack/react-query, zustand, stripe (for types), tailwindcss, postcss, autoprefixer, @types/bcryptjs",
+    "Install shadcn/ui dependencies: class-variance-authority, clsx, tailwind-merge, lucide-react, @radix-ui/react-slot, @radix-ui/react-dialog, @radix-ui/react-dropdown-menu, @radix-ui/react-avatar, @radix-ui/react-select, @radix-ui/react-toast, @radix-ui/react-label",
+    "Configure tailwind.config.ts with shadcn/ui theme (colors, border-radius, font) and content paths for src/ directory",
+    "Create src/lib/utils.ts with the cn() utility function (clsx + tailwind-merge)",
+    "Create prisma/schema.prisma with the complete database schema: users (id, email, password_hash, full_name, role enum[ADMIN,VENDOR,USER], avatar_url, is_active, timestamps), vendors (id, user_id FK, business_name, description, logo_url, is_verified, rating, timestamps), categories (id, name, slug, icon, description, parent_id self-ref), services (id, vendor_id FK, category_id FK, title, description, price Decimal, duration_minutes, is_active, timestamps), orders (id, user_id FK, service_id FK, vendor_id FK, status enum[PENDING,CONFIRMED,IN_PROGRESS,COMPLETED,CANCELLED], scheduled_at, total_amount Decimal, notes, timestamps), transactions (id, order_id FK unique, payment_method, amount Decimal, currency default USD, status enum[PENDING,COMPLETED,FAILED,REFUNDED], gateway_ref, paid_at, timestamps)",
+    "Create src/lib/prisma.ts - singleton Prisma client instance with global caching for dev",
+    "Create .env.example with DATABASE_URL, NEXTAUTH_SECRET, NEXTAUTH_URL placeholders",
+    "Create docker-compose.yml with PostgreSQL 15 service (port 5432, servehub_db, credentials), pgAdmin optional",
+    "Create next.config.js (or .mjs) with standard settings (images domains for supabase storage if needed)",
+    "Create .gitignore with node_modules, .next, .env.local, .env entries",
+    "Create tsconfig.json path aliases: @/ maps to src/",
+    "Run npx prisma generate to generate Prisma client (use a dummy DATABASE_URL)",
+    "Verify npm run build passes (may need to adjust default page to avoid build errors with prisma)"
+  ],
+  "acceptance_criteria": [
+    "package.json exists with all required dependencies listed",
+    "prisma/schema.prisma has all 6 tables with correct relationships and enums",
+    "docker-compose.yml creates a PostgreSQL database for local development",
+    "npm run build completes without errors",
+    "tailwind.config.ts is properly configured for shadcn/ui",
+    ".env.example documents all required environment variables"
+  ],
+  "verification": [
+    "npm install completes without errors",
+    "DATABASE_URL='postgresql://user:pass@localhost:5432/db' npx prisma generate completes successfully",
+    "npm run build completes without errors"
+  ],
+  "blocked_reason": null,
+  "findings": ""
+}
