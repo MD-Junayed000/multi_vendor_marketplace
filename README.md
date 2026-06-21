@@ -5,7 +5,9 @@ A full-stack multi-vendor service marketplace built with Next.js 14+ (App Router
 ## Table of Contents
 
 - [Tech Stack](#tech-stack)
-- [Architecture Overview](#architecture-overview)
+- [System Architecture](#system-architecture)
+- [Data Flow](#data-flow)
+- [User Flows](#user-flows)
 - [Database Schema (ERD)](#database-schema-erd)
 - [Project Structure](#project-structure)
 - [Getting Started](#getting-started)
@@ -15,6 +17,7 @@ A full-stack multi-vendor service marketplace built with Next.js 14+ (App Router
 - [Authentication and Route Protection](#authentication-and-route-protection)
 - [State Management](#state-management)
 - [Deployment Guide](#deployment-guide)
+- [Troubleshooting](#troubleshooting)
 - [Vibe Coding: Engineering Workflow](#vibe-coding-engineering-workflow)
 
 ---
@@ -36,36 +39,315 @@ A full-stack multi-vendor service marketplace built with Next.js 14+ (App Router
 
 ---
 
-## Architecture Overview
+## System Architecture
 
-ServeHub follows a **modular monolith** architecture with clear separation of concerns:
+ServeHub follows a **modular monolith** architecture built on Next.js App Router with clear separation of concerns across presentation, API, and data layers.
+
+### High-Level Architecture Diagram
+
+```mermaid
+graph TB
+    subgraph Client["Client Layer (Browser)"]
+        RC[React Components<br/>Server + Client]
+        TQ[TanStack Query v5<br/>Server State Cache]
+        ZS[Zustand v5<br/>Client State - Cart]
+        NA[NextAuth Session<br/>JWT Token]
+    end
+
+    subgraph NextJS["Next.js Application Server"]
+        MW[Middleware.ts<br/>RBAC + Route Protection]
+        
+        subgraph RouteGroups["Route Groups (Pages)"]
+            PUB["(public)<br/>/services, /vendors,<br/>/categories, /auth"]
+            PROT["(protected)<br/>/dashboard, /checkout"]
+            VEND["(vendor)<br/>/vendor/dashboard,<br/>/vendor/services,<br/>/vendor/orders"]
+            ADM["(admin)<br/>/admin/dashboard,<br/>/admin/users,<br/>/admin/vendors"]
+        end
+        
+        subgraph API["API Layer (/api/v1/*)"]
+            AUTH_API[Auth Routes<br/>register, NextAuth]
+            SVC_API[Service Routes<br/>CRUD + search]
+            ORD_API[Order Routes<br/>create, update status]
+            VND_API[Vendor Routes<br/>profile, services, orders]
+            ADM_API[Admin Routes<br/>users, vendors, stats]
+            TXN_API[Transaction Routes<br/>payment records]
+        end
+        
+        subgraph Core["Core Libraries"]
+            HELPERS[api-helpers.ts<br/>RFC 7807 errors,<br/>pagination, RBAC]
+            AUTHLIB[auth.ts<br/>NextAuth config,<br/>JWT callbacks]
+            VALID[validators/<br/>Zod schemas]
+        end
+    end
+
+    subgraph Data["Data Layer"]
+        PRISMA[Prisma ORM v5<br/>Type-safe queries]
+        PG[(PostgreSQL 15<br/>via Supabase)]
+    end
+
+    subgraph External["External Services"]
+        SUPA[Supabase<br/>Managed DB + Storage]
+        PAY[Payment Gateway<br/>Mock/Stripe Sandbox]
+    end
+
+    RC --> TQ
+    RC --> ZS
+    RC --> NA
+    TQ -->|fetch /api/v1/*| MW
+    MW -->|role check| RouteGroups
+    MW -->|passthrough| API
+    API --> HELPERS
+    API --> AUTHLIB
+    API --> VALID
+    API --> PRISMA
+    PRISMA --> PG
+    PG -.->|hosted on| SUPA
+    ORD_API -->|payment processing| PAY
+```
+
+### Component Interaction Summary
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                      Next.js App Router                       │
-├─────────────────────────────────────────────────────────────┤
-│  Route Groups:  (public) | (protected) | (vendor) | (admin) │
-├─────────────────────────────────────────────────────────────┤
-│  Middleware.ts - JWT-based RBAC enforcement                  │
-├─────────────────────────────────────────────────────────────┤
-│  API Layer: /api/v1/* - RESTful endpoints                    │
-│  - RFC 7807 error responses                                  │
-│  - Cursor-based pagination                                   │
-│  - Role-based access control                                 │
-├─────────────────────────────────────────────────────────────┤
-│  Data Layer: Prisma ORM -> PostgreSQL                        │
-│  Auth Layer: NextAuth.js (JWT + CredentialsProvider)         │
-├─────────────────────────────────────────────────────────────┤
-│  External: Supabase (managed PostgreSQL) | Stripe (payments) │
-└─────────────────────────────────────────────────────────────┘
+Browser Request
+    |
+    v
+[Next.js Middleware] -- checks JWT token, enforces role-based access
+    |
+    |-- Page Request --> [Server/Client Component] --> [TanStack Query Hook] --> [API Route]
+    |-- API Request  --> [API Route Handler]
+                              |
+                              v
+                    [getAuthenticatedSession()] -- validates session + role
+                              |
+                              v
+                    [Zod Validator] -- validates request body/params
+                              |
+                              v
+                    [Prisma Client] -- executes DB query
+                              |
+                              v
+                    [PostgreSQL] -- returns data
+                              |
+                              v
+                    [RFC 7807 Response] -- standardized JSON response
 ```
 
-**Key architectural decisions:**
+### Key Architectural Decisions
 
-- **Server Components by default** - Client components opt-in with `"use client"` directive
-- **Route groups** for layout isolation - each user role gets its own layout and navigation
-- **Centralized API helpers** - shared error formatting, pagination, auth checks
-- **Global Prisma singleton** - avoids connection pool exhaustion in development
+| Decision | Rationale |
+|----------|-----------|
+| Server Components by default | Reduces client bundle size; client components opt-in with `"use client"` |
+| Route groups for layout isolation | Each user role gets its own navigation, sidebar, and layout without conflicts |
+| Centralized API helpers | Consistent error formatting (RFC 7807), pagination, and auth checks across all endpoints |
+| Global Prisma singleton | Prevents connection pool exhaustion during hot module reloading in development |
+| JWT strategy (not session DB) | Stateless auth scales horizontally without session storage overhead |
+| Cursor-based pagination | More performant than offset-based for large datasets; stable under concurrent writes |
+| Zustand for cart only | Minimal client state; server state handled entirely by TanStack Query |
+| Mock payment gateway | Enables full checkout flow testing without Stripe account; easy to swap for production |
+
+---
+
+## Data Flow
+
+### Request Lifecycle (Service Booking Example)
+
+```mermaid
+sequenceDiagram
+    participant U as User Browser
+    participant MW as Middleware
+    participant API as API Route
+    participant AUTH as Auth Helper
+    participant ZOD as Zod Validator
+    participant DB as Prisma/PostgreSQL
+    participant PAY as Payment Gateway
+
+    U->>MW: POST /api/v1/orders (JWT in cookie)
+    MW->>MW: Verify JWT token exists
+    MW->>API: Forward request
+    API->>AUTH: getAuthenticatedSession(["USER"])
+    AUTH->>AUTH: Decode JWT, check role
+    AUTH-->>API: Session { user.id, user.role }
+    API->>ZOD: Validate request body
+    ZOD-->>API: Parsed { serviceId, scheduledAt, notes }
+    API->>DB: prisma.$transaction([createOrder, createTransaction])
+    DB-->>API: Order + Transaction records
+    API->>PAY: processPayment(amount, method)
+    PAY-->>API: { gateway_ref, status: COMPLETED }
+    API->>DB: Update transaction status + gateway_ref
+    DB-->>API: Updated transaction
+    API-->>U: 201 { data: { order, transaction } }
+```
+
+### State Management Data Flow
+
+```mermaid
+flowchart LR
+    subgraph Server["Server (PostgreSQL)"]
+        DB[(Database)]
+    end
+
+    subgraph API["Next.js API Routes"]
+        ROUTE["/api/v1/*"]
+    end
+
+    subgraph ClientState["Client State Layer"]
+        TQ["TanStack Query<br/>(services, orders,<br/>vendors, categories)"]
+        ZU["Zustand Store<br/>(cart items,<br/>scheduledAt, notes)"]
+    end
+
+    subgraph UI["React Components"]
+        PAGE[Page Components]
+    end
+
+    DB <-->|Prisma ORM| ROUTE
+    ROUTE <-->|HTTP JSON| TQ
+    TQ -->|cached data| PAGE
+    ZU -->|cart state| PAGE
+    PAGE -->|user actions| TQ
+    PAGE -->|add/remove items| ZU
+```
+
+---
+
+## User Flows
+
+### End-User Flow (Customer)
+
+```mermaid
+flowchart TD
+    START([User visits ServeHub]) --> BROWSE[Browse /services page]
+    BROWSE --> FILTER{Apply filters?}
+    FILTER -->|Search by keyword| SEARCH[Filter results]
+    FILTER -->|Filter by category| CAT[Category filter]
+    FILTER -->|No filter| LIST[View service list]
+    SEARCH --> LIST
+    CAT --> LIST
+    LIST --> DETAIL[Click service -> /services/:id]
+    DETAIL --> AUTH{Authenticated?}
+    AUTH -->|No| SIGNIN[Redirect to /auth/signin]
+    SIGNIN --> REG{New user?}
+    REG -->|Yes| SIGNUP[/auth/signup -> POST /api/v1/auth/register]
+    REG -->|No| LOGIN[Sign in with credentials]
+    SIGNUP --> LOGIN
+    LOGIN --> DETAIL
+    AUTH -->|Yes| CART[Add to cart - Zustand store]
+    CART --> CHECKOUT[Navigate to /checkout]
+    CHECKOUT --> SCHEDULE[Set schedule date + notes]
+    SCHEDULE --> PAY[Submit order]
+    PAY --> ORDER[POST /api/v1/orders<br/>Creates order + transaction atomically]
+    ORDER --> CONFIRM[Order confirmed<br/>Status: PENDING -> CONFIRMED]
+    CONFIRM --> DASH[View order in /dashboard]
+    DASH --> TRACK[Track order status updates]
+```
+
+**Step-by-step End-User journey:**
+
+1. **Browse Services** - Visit `/services` to see all available services with search and category filtering
+2. **View Details** - Click any service to see full description, pricing, duration, and vendor info at `/services/:id`
+3. **Sign Up / Sign In** - If not authenticated, sign up at `/auth/signup` or sign in at `/auth/signin`
+4. **Add to Cart** - Click "Book Now" to add the service to the cart (Zustand store)
+5. **Checkout** - Navigate to `/checkout`, optionally set a scheduled date and add notes
+6. **Place Order** - Submit the order; the system creates an order and transaction atomically
+7. **Track Orders** - View all orders and their statuses on the `/dashboard` page
+
+---
+
+### Vendor Flow (Service Provider)
+
+```mermaid
+flowchart TD
+    START([Vendor signs in]) --> VDASH[/vendor/dashboard<br/>View stats and recent orders]
+    VDASH --> MANAGE{What to do?}
+    
+    MANAGE -->|Manage Services| SLIST[/vendor/services<br/>List all services]
+    SLIST --> SADD[Add new service<br/>POST /api/v1/services]
+    SLIST --> SEDIT[Edit existing service<br/>PUT /api/v1/services/:id]
+    SLIST --> SDEL[Delete service<br/>DELETE /api/v1/services/:id]
+    
+    MANAGE -->|Manage Orders| OLIST[/vendor/orders<br/>View incoming orders]
+    OLIST --> OSTATUS[Update order status<br/>PATCH /api/v1/vendors/orders]
+    OSTATUS --> PROGRESS[PENDING -> CONFIRMED -> IN_PROGRESS -> COMPLETED]
+    
+    MANAGE -->|Profile| SETTINGS[/vendor/settings<br/>Update business info]
+    SETTINGS --> PROFILE[PUT /api/v1/vendors/profile<br/>business_name, description, logo]
+```
+
+**Step-by-step Vendor journey:**
+
+1. **Sign In** - Log in with vendor credentials (role: VENDOR)
+2. **Dashboard** - View overview stats: total services, pending orders, revenue at `/vendor/dashboard`
+3. **Create Services** - Add new service offerings with title, description, price, duration, and category
+4. **Manage Services** - Edit or deactivate existing services from `/vendor/services`
+5. **Process Orders** - View incoming orders at `/vendor/orders` and update their status
+6. **Update Profile** - Manage business name, description, and logo at `/vendor/settings`
+
+---
+
+### Admin Flow (Platform Administrator)
+
+```mermaid
+flowchart TD
+    START([Admin signs in]) --> ADASH[/admin/dashboard<br/>Platform overview stats]
+    ADASH --> MANAGE{Admin actions}
+    
+    MANAGE -->|User Management| USERS[/admin/users<br/>GET /api/v1/admin/users]
+    USERS --> UDETAIL[View user details<br/>Activate/deactivate accounts]
+    
+    MANAGE -->|Vendor Management| VENDORS[/admin/vendors<br/>GET /api/v1/admin/vendors]
+    VENDORS --> VERIFY[Verify vendor<br/>PATCH /api/v1/admin/vendors/:id]
+    VERIFY --> VERIFIED[Vendor marked as verified<br/>Appears in public listings]
+    
+    MANAGE -->|Order Oversight| ORDERS[/admin/orders<br/>View all platform orders]
+    ORDERS --> RESOLVE[Resolve disputes<br/>Update order status]
+    
+    MANAGE -->|Platform Stats| STATS[GET /api/v1/admin/stats<br/>Revenue, user count, order volume]
+```
+
+**Step-by-step Admin journey:**
+
+1. **Sign In** - Log in with admin credentials (role: ADMIN)
+2. **Dashboard** - View platform-wide stats: total users, vendors, orders, and revenue at `/admin/dashboard`
+3. **Manage Users** - View all users, activate/deactivate accounts at `/admin/users`
+4. **Verify Vendors** - Review and verify new vendor applications at `/admin/vendors`
+5. **Monitor Orders** - Oversee all platform orders and resolve disputes at `/admin/orders`
+
+---
+
+### Authentication Flow (All Roles)
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant FE as Frontend
+    participant NA as NextAuth.js
+    participant API as /api/v1/auth/register
+    participant DB as PostgreSQL
+
+    Note over U,DB: Registration Flow
+    U->>FE: Fill signup form
+    FE->>API: POST { email, password, full_name, role }
+    API->>API: Zod validation
+    API->>API: bcrypt.hash(password, 12)
+    API->>DB: prisma.user.create()
+    DB-->>API: User record
+    API-->>FE: 201 Success
+
+    Note over U,DB: Sign-in Flow
+    U->>FE: Fill signin form
+    FE->>NA: signIn("credentials", { email, password })
+    NA->>DB: Find user by email
+    DB-->>NA: User record (with password_hash)
+    NA->>NA: bcrypt.compare(password, hash)
+    NA->>NA: Generate JWT (30-day expiry)
+    NA-->>FE: Set session cookie
+    FE-->>U: Redirect to dashboard
+
+    Note over U,DB: Subsequent Requests
+    U->>FE: Navigate to protected page
+    FE->>NA: useSession() / getServerSession()
+    NA->>NA: Decode JWT from cookie
+    NA-->>FE: Session { user: { id, email, role, full_name } }
+```
 
 ---
 
@@ -558,65 +840,472 @@ export const useCartStore = create<CartStore>((set, get) => ({
 
 ## Deployment Guide
 
-### Vercel (Recommended)
+### Option A: Vercel + Supabase (Recommended for Production)
 
-1. **Push to GitHub** and connect the repository to Vercel.
+This is the recommended production deployment path. Vercel handles the Next.js application, and Supabase provides a managed PostgreSQL database.
 
-2. **Set environment variables** in the Vercel dashboard:
+#### Step 1: Create a Supabase Project
+
+1. Go to [supabase.com](https://supabase.com) and sign up or log in
+2. Click **New Project** and select your organization
+3. Fill in:
+   - **Project name**: `servehub` (or your preferred name)
+   - **Database password**: Generate a strong password (save this!)
+   - **Region**: Choose the closest to your users
+4. Click **Create new project** and wait for provisioning (about 2 minutes)
+
+#### Step 2: Get Your Database Connection String
+
+1. In Supabase dashboard, go to **Settings** > **Database**
+2. Under **Connection string**, select **URI** tab
+3. Copy the connection string (it looks like):
    ```
-   DATABASE_URL=<your-supabase-connection-string>
-   NEXTAUTH_URL=https://your-domain.vercel.app
-   NEXTAUTH_SECRET=<generated-secret>
+   postgresql://postgres.[project-ref]:[password]@aws-0-[region].pooler.supabase.com:6543/postgres?pgbouncer=true
+   ```
+4. Also copy the **Direct connection** string (used for migrations):
+   ```
+   postgresql://postgres.[project-ref]:[password]@aws-0-[region].pooler.supabase.com:5432/postgres
    ```
 
-3. **Build settings** (auto-detected):
-   - Framework: Next.js
-   - Build command: `npm run build`
-   - Output directory: `.next`
+> **Important**: The pooler connection (port 6543) is for your application runtime. The direct connection (port 5432) is for running migrations.
 
-4. **Database migrations**:
+#### Step 3: Run Database Migrations
+
+From your local machine, run migrations against your Supabase database:
+
+```bash
+# Set the direct connection URL (port 5432, not the pooler)
+export DATABASE_URL="postgresql://postgres.[project-ref]:[password]@aws-0-[region].pooler.supabase.com:5432/postgres"
+
+# Generate Prisma client
+npx prisma generate
+
+# Deploy migrations to production
+npx prisma migrate deploy
+
+# Seed with sample data (optional, for testing)
+npx prisma db seed
+```
+
+#### Step 4: Deploy to Vercel
+
+1. Push your code to GitHub:
    ```bash
-   # Run from local machine targeting production DB
-   DATABASE_URL=<prod-url> npx prisma migrate deploy
+   git remote add origin https://github.com/your-username/servehub.git
+   git push -u origin main
    ```
 
-### Docker (Self-hosted)
+2. Go to [vercel.com](https://vercel.com) and sign in with GitHub
+
+3. Click **Add New** > **Project**
+
+4. Import your repository from the list
+
+5. Configure the project:
+   - **Framework Preset**: Next.js (auto-detected)
+   - **Root Directory**: `./` (leave as default)
+   - **Build Command**: `npx prisma generate && npm run build`
+   - **Output Directory**: `.next` (auto-detected)
+
+6. Set **Environment Variables** (click "Environment Variables" section):
+
+   | Variable | Value |
+   |----------|-------|
+   | `DATABASE_URL` | Your Supabase **pooler** connection string (port 6543) |
+   | `NEXTAUTH_SECRET` | Generate with: `openssl rand -base64 32` |
+   | `NEXTAUTH_URL` | `https://your-project.vercel.app` (update after first deploy) |
+
+7. Click **Deploy**
+
+8. After deployment completes, copy your production URL (e.g., `https://servehub-abc123.vercel.app`)
+
+9. Go to **Settings** > **Environment Variables** and update `NEXTAUTH_URL` with your actual deployment URL
+
+10. Trigger a redeployment: **Deployments** > click the three dots on latest > **Redeploy**
+
+#### Step 5: Configure Custom Domain (Optional)
+
+1. In Vercel, go to **Settings** > **Domains**
+2. Add your custom domain (e.g., `servehub.yourdomain.com`)
+3. Follow Vercel's instructions to update your DNS records:
+   - **CNAME**: Point to `cname.vercel-dns.com`
+   - Or **A Record**: Point to `76.76.21.21`
+4. Vercel automatically provisions an SSL certificate
+5. Update `NEXTAUTH_URL` to your custom domain
+
+#### Step 6: Post-Deployment Verification
+
+```bash
+# Verify the app is running
+curl https://your-domain.vercel.app/api/v1/services
+
+# Verify authentication works
+curl -X POST https://your-domain.vercel.app/api/v1/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"email":"test@example.com","password":"testpass123","full_name":"Test User"}'
+```
+
+---
+
+### Option B: Docker Compose (Local Development)
+
+Full local development environment with PostgreSQL and pgAdmin running in Docker.
+
+#### Step 1: Prerequisites
+
+Ensure you have installed:
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (includes Docker Compose)
+- [Node.js 20+](https://nodejs.org/) (22 recommended)
+- npm 9+
+
+#### Step 2: Clone and Install
+
+```bash
+# Clone the repository
+git clone https://github.com/your-username/multi_vendor_marketplace.git
+cd multi_vendor_marketplace
+
+# Install Node.js dependencies
+npm install
+```
+
+#### Step 3: Environment Configuration
+
+```bash
+# Copy the example environment file
+cp .env.example .env.local
+```
+
+Edit `.env.local` with the following values (these match the docker-compose.yml defaults):
+
+```env
+# Database - matches docker-compose.yml PostgreSQL service
+DATABASE_URL="postgresql://servehub_user:servehub_pass@localhost:5432/servehub_db?schema=public"
+
+# NextAuth.js - local development settings
+NEXTAUTH_URL="http://localhost:3000"
+NEXTAUTH_SECRET="dev-secret-change-in-production"
+```
+
+#### Step 4: Start Docker Services
+
+```bash
+# Start PostgreSQL and pgAdmin in the background
+docker-compose up -d
+
+# Verify containers are running
+docker-compose ps
+```
+
+Expected output:
+```
+NAME                    STATUS    PORTS
+servehub-postgres       Up        0.0.0.0:5432->5432/tcp
+servehub-pgadmin        Up        0.0.0.0:5050->80/tcp
+```
+
+#### Step 5: Initialize the Database
+
+```bash
+# Generate Prisma client (TypeScript types for your schema)
+npx prisma generate
+
+# Create database tables (run migrations)
+npx prisma migrate dev --name init
+
+# Seed the database with sample data
+npx prisma db seed
+```
+
+#### Step 6: Start the Development Server
+
+```bash
+npm run dev
+```
+
+The application is now running at **http://localhost:3000**
+
+#### Step 7: Access Development Tools
+
+| Tool | URL | Credentials |
+|------|-----|-------------|
+| ServeHub App | http://localhost:3000 | See [seed users](#default-seed-users) |
+| pgAdmin | http://localhost:5050 | admin@servehub.local / admin |
+| Prisma Studio | http://localhost:5555 | Run `npx prisma studio` |
+
+#### Step 8: pgAdmin Database Connection
+
+When first opening pgAdmin:
+1. Click **Add New Server**
+2. **General** tab: Name it `ServeHub Local`
+3. **Connection** tab:
+   - Host: `postgres` (Docker service name) or `host.docker.internal`
+   - Port: `5432`
+   - Database: `servehub_db`
+   - Username: `servehub_user`
+   - Password: `servehub_pass`
+
+#### Docker Commands Reference
+
+```bash
+# Start services
+docker-compose up -d
+
+# Stop services (preserves data)
+docker-compose stop
+
+# Stop and remove containers (preserves volumes/data)
+docker-compose down
+
+# Stop and remove everything including data
+docker-compose down -v
+
+# View logs
+docker-compose logs -f postgres
+
+# Restart a specific service
+docker-compose restart postgres
+```
+
+---
+
+### Option C: Self-Hosted Docker (Production)
+
+For deploying ServeHub on your own server (VPS, AWS EC2, DigitalOcean, etc.):
+
+#### Dockerfile
 
 ```dockerfile
-FROM node:22-alpine AS base
-
-FROM base AS deps
+# Stage 1: Install dependencies
+FROM node:22-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --only=production
 
-FROM base AS builder
+# Stage 2: Build the application
+FROM node:22-alpine AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
+ENV NEXT_TELEMETRY_DISABLED=1
 RUN npx prisma generate
 RUN npm run build
 
-FROM base AS runner
+# Stage 3: Production runner
+FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
-COPY --from=builder /app/public ./public
-COPY --from=builder /app/.next/standalone ./
-COPY --from=builder /app/.next/static ./.next/static
+ENV NEXT_TELEMETRY_DISABLED=1
 
+RUN addgroup --system --gid 1001 nodejs
+RUN adduser --system --uid 1001 nextjs
+
+COPY --from=builder /app/public ./public
+COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder /app/prisma ./prisma
+COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
+COPY --from=builder /app/node_modules/@prisma ./node_modules/@prisma
+
+USER nextjs
 EXPOSE 3000
+ENV PORT=3000
+
 CMD ["node", "server.js"]
 ```
 
+#### Production docker-compose.yml
+
+```yaml
+version: '3.8'
+services:
+  app:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      - DATABASE_URL=postgresql://servehub_user:servehub_pass@postgres:5432/servehub_db
+      - NEXTAUTH_URL=https://your-domain.com
+      - NEXTAUTH_SECRET=your-production-secret
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: servehub_user
+      POSTGRES_PASSWORD: servehub_pass
+      POSTGRES_DB: servehub_db
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U servehub_user -d servehub_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pgdata:
+```
+
+#### Deploy Steps
+
+```bash
+# 1. SSH into your server
+ssh user@your-server
+
+# 2. Clone the repository
+git clone https://github.com/your-username/multi_vendor_marketplace.git
+cd multi_vendor_marketplace
+
+# 3. Create .env.local with production values
+cat > .env.local << EOF
+DATABASE_URL="postgresql://servehub_user:servehub_pass@postgres:5432/servehub_db"
+NEXTAUTH_URL="https://your-domain.com"
+NEXTAUTH_SECRET="$(openssl rand -base64 32)"
+EOF
+
+# 4. Build and start
+docker-compose -f docker-compose.prod.yml up -d --build
+
+# 5. Run migrations
+docker-compose exec app npx prisma migrate deploy
+
+# 6. Seed data (optional)
+docker-compose exec app npx prisma db seed
+
+# 7. Set up reverse proxy (nginx) for HTTPS
+# See your hosting provider's documentation for SSL/TLS setup
+```
+
+---
+
 ### Production Checklist
 
-- [ ] Set `NEXTAUTH_SECRET` to a strong random value
-- [ ] Configure `NEXTAUTH_URL` to your production domain
-- [ ] Use a managed PostgreSQL instance (Supabase, RDS, etc.)
-- [ ] Run `npx prisma migrate deploy` against production DB
-- [ ] Enable HTTPS (handled by Vercel/reverse proxy)
-- [ ] Set up monitoring and error tracking (Sentry, etc.)
-- [ ] Configure rate limiting for production traffic
+- [ ] Set `NEXTAUTH_SECRET` to a cryptographically random 32+ character value
+- [ ] Set `NEXTAUTH_URL` to your exact production domain (including `https://`)
+- [ ] Use a managed PostgreSQL instance (Supabase, AWS RDS, DigitalOcean Managed DB)
+- [ ] Run `npx prisma migrate deploy` against your production database
+- [ ] Enable HTTPS (handled automatically by Vercel; use Let's Encrypt for self-hosted)
+- [ ] Configure rate limiting (Vercel Edge Middleware or nginx)
+- [ ] Set up monitoring and error tracking (Sentry, Datadog, etc.)
+- [ ] Enable database backups (Supabase does this automatically)
+- [ ] Configure CORS headers if serving from a different domain
+- [ ] Set up CI/CD pipeline for automated deployments
+- [ ] Test all authentication flows in production
+- [ ] Verify email sending works (if password reset is implemented)
+
+---
+
+## Troubleshooting
+
+### Common Issues
+
+#### "PrismaClientInitializationError: Can't reach database server"
+
+**Cause**: The PostgreSQL database is not running or the connection string is incorrect.
+
+**Fix**:
+```bash
+# Check if Docker containers are running
+docker-compose ps
+
+# If not running, start them
+docker-compose up -d
+
+# Verify the DATABASE_URL in .env.local matches your docker-compose.yml
+# Default: postgresql://servehub_user:servehub_pass@localhost:5432/servehub_db
+```
+
+#### "Error: NEXTAUTH_SECRET is not set"
+
+**Cause**: The `NEXTAUTH_SECRET` environment variable is missing.
+
+**Fix**:
+```bash
+# Generate a secret
+openssl rand -base64 32
+
+# Add it to .env.local
+echo 'NEXTAUTH_SECRET="your-generated-secret"' >> .env.local
+```
+
+#### Build fails with "Cannot find module '@prisma/client'"
+
+**Cause**: Prisma client has not been generated.
+
+**Fix**:
+```bash
+npx prisma generate
+```
+
+#### "Port 5432 is already in use"
+
+**Cause**: Another PostgreSQL instance or Docker container is using port 5432.
+
+**Fix**:
+```bash
+# Find what's using the port
+lsof -i :5432
+
+# Option 1: Stop the conflicting service
+# Option 2: Change the port in docker-compose.yml
+# Change "5432:5432" to "5433:5432" and update DATABASE_URL accordingly
+```
+
+#### "TypeError: fetch failed" in TanStack Query hooks
+
+**Cause**: The API route is not returning a valid JSON response, or the server is not running.
+
+**Fix**:
+1. Verify the dev server is running (`npm run dev`)
+2. Test the API endpoint directly: `curl http://localhost:3000/api/v1/services`
+3. Check the browser console for CORS or network errors
+
+#### Middleware redirect loop
+
+**Cause**: `NEXTAUTH_URL` does not match the actual application URL.
+
+**Fix**:
+```bash
+# Ensure NEXTAUTH_URL in .env.local exactly matches your dev server URL
+NEXTAUTH_URL="http://localhost:3000"
+```
+
+#### "Hydration mismatch" warnings in console
+
+**Cause**: Server-rendered HTML differs from client-rendered output (often from browser extensions or date formatting).
+
+**Fix**:
+- Ensure client components that use browser APIs are wrapped in `useEffect`
+- Dates should be formatted consistently (use ISO strings from server, format on client)
+
+#### Prisma migration fails with "database does not exist"
+
+**Cause**: The PostgreSQL database has not been created yet.
+
+**Fix**:
+```bash
+# If using Docker, ensure the container is running
+docker-compose up -d
+
+# Wait a few seconds for PostgreSQL to initialize
+sleep 5
+
+# Then run migrations
+npx prisma migrate dev
+```
+
+#### Supabase connection timeout in production
+
+**Cause**: Using the direct connection string instead of the connection pooler.
+
+**Fix**:
+- Use the **pooler** connection string (port 6543) for your `DATABASE_URL` in production
+- Use the **direct** connection string (port 5432) only for running migrations locally
 
 ---
 
