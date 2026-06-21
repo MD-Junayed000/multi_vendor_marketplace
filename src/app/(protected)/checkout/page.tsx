@@ -56,9 +56,9 @@ export default function CheckoutPage() {
     try {
       await createOrder.mutateAsync({
         service_id: item.serviceId,
-        vendor_id: item.vendorId,
         scheduled_at: scheduledAt || undefined,
         notes: notes || undefined,
+        payment_method: "credit_card",
       });
       clearCart();
       setOrderPlaced(true);

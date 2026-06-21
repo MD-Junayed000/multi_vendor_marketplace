@@ -65,14 +65,19 @@ export function useCreateOrder() {
   return useMutation({
     mutationFn: async (data: {
       service_id: string;
-      vendor_id: string;
       scheduled_at?: string;
       notes?: string;
+      payment_method?: string;
     }) => {
       const res = await fetch("/api/v1/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
+        body: JSON.stringify({
+          service_id: data.service_id,
+          scheduled_at: data.scheduled_at,
+          notes: data.notes,
+          payment_method: data.payment_method || "credit_card",
+        }),
       });
       if (!res.ok) {
         const error = await res.json();

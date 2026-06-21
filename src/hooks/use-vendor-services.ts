@@ -29,7 +29,7 @@ export function useCreateService() {
       duration_minutes: number;
       category_id: string;
     }) => {
-      const res = await fetch("/api/v1/vendors/services", {
+      const res = await fetch("/api/v1/services", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),

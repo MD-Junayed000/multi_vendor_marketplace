@@ -110,33 +110,3 @@ export function buildPaginatedResponse<T extends { id: string }>(
     next_cursor,
   };
 }
-
-/**
- * Simple in-memory rate limiter.
- */
-const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
-
-export function rateLimit(
-  key: string,
-  maxRequests: number = 60,
-  windowMs: number = 60000
-): boolean {
-  const now = Date.now();
-  const entry = rateLimitMap.get(key);
-
-  if (!entry || now > entry.resetAt) {
-    rateLimitMap.set(key, { count: 1, resetAt: now + windowMs });
-    return true;
-  }
-
-  if (entry.count >= maxRequests) {
-    return false;
-  }
-
-  entry.count++;
-  return true;
-}
-
-export function rateLimitError(): NextResponse<ProblemDetails> {
-  return errorResponse(429, "Too Many Requests", "Rate limit exceeded. Please try again later.");
-}

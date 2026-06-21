@@ -4,6 +4,7 @@ import {
   getAuthenticatedSession,
   notFoundError,
   forbiddenError,
+  conflictError,
   validationError,
   internalError,
 } from "@/lib/api-helpers";
@@ -128,6 +129,17 @@ export async function DELETE(
     // Only the owning vendor or an admin can delete
     if (session!.user.role !== "ADMIN" && service.vendor.user_id !== session!.user.id) {
       return forbiddenError("You can only delete your own services");
+    }
+
+    // Check for existing orders referencing this service
+    const orderCount = await prisma.order.count({
+      where: { service_id: id },
+    });
+
+    if (orderCount > 0) {
+      return conflictError(
+        `Cannot delete service with ${orderCount} existing order(s). Consider deactivating it instead.`
+      );
     }
 
     await prisma.service.delete({ where: { id } });
