@@ -214,30 +214,35 @@ flowchart LR
 ### End-User Flow (Customer)
 
 ```mermaid
-flowchart TD
-    START([User visits ServeHub]) --> BROWSE[Browse /services page]
-    BROWSE --> FILTER{Apply filters?}
-    FILTER -->|Search by keyword| SEARCH[Filter results]
-    FILTER -->|Filter by category| CAT[Category filter]
-    FILTER -->|No filter| LIST[View service list]
+flowchart TB
+    START(["User visits ServeHub"]) --> BROWSE["Browse /services page"]
+    BROWSE --> FILTER{"Apply filters?"}
+    FILTER -- Search by keyword --> SEARCH["Filter results"]
+    FILTER -- Filter by category --> CAT["Category filter"]
+    FILTER -- No filter --> LIST["View service list"]
     SEARCH --> LIST
     CAT --> LIST
-    LIST --> DETAIL[Click service -> /services/:id]
-    DETAIL --> AUTH{Authenticated?}
-    AUTH -->|No| SIGNIN[Redirect to /auth/signin]
-    SIGNIN --> REG{New user?}
-    REG -->|Yes| SIGNUP[/auth/signup -> POST /api/v1/auth/register]
-    REG -->|No| LOGIN[Sign in with credentials]
+    LIST --> DETAIL["Click service → /services/:id"]
+    DETAIL --> AUTH{"Authenticated?"}
+    AUTH -- No --> SIGNIN["Redirect to /auth/signin"]
+    SIGNIN --> REG{"New user?"}
+    REG -- Yes --> SIGNUP["/auth/signup → POST /api/v1/auth/register"]
+    REG -- No --> LOGIN["Sign in with credentials"]
     SIGNUP --> LOGIN
     LOGIN --> DETAIL
-    AUTH -->|Yes| CART[Add to cart - Zustand store]
-    CART --> CHECKOUT[Navigate to /checkout]
-    CHECKOUT --> SCHEDULE[Set schedule date + notes]
-    SCHEDULE --> PAY[Submit order]
-    PAY --> ORDER[POST /api/v1/orders<br/>Creates order + transaction atomically]
-    ORDER --> CONFIRM[Order confirmed<br/>Status: PENDING -> CONFIRMED]
-    CONFIRM --> DASH[View order in /dashboard]
-    DASH --> TRACK[Track order status updates]
+    AUTH -- Yes --> CART["Add to cart — Zustand store"]
+    CART --> CHECKOUT["Navigate to /checkout"]
+    CHECKOUT --> SCHEDULE["Set schedule date and notes"]
+    SCHEDULE --> PAY["Submit order"]
+    PAY --> ORDER["POST /api/v1/orders<br>Creates order and transaction atomically"]
+    ORDER --> CONFIRM["Order confirmed<br>Status: PENDING → CONFIRMED"]
+    CONFIRM --> DASH["View order in /dashboard"]
+    DASH --> TRACK["Track order status updates"]
+
+    style FILTER stroke:#000000,fill:#FFE0B2
+    style DETAIL fill:#C8E6C9
+    style AUTH fill:#FFCDD2
+    style TRACK fill:#E1BEE7
 ```
 
 **Step-by-step End-User journey:**
@@ -255,21 +260,20 @@ flowchart TD
 ### Vendor Flow (Service Provider)
 
 ```mermaid
-flowchart TD
-    START([Vendor signs in]) --> VDASH[/vendor/dashboard<br/>View stats and recent orders]
-    VDASH --> MANAGE{What to do?}
-    
-    MANAGE -->|Manage Services| SLIST[/vendor/services<br/>List all services]
-    SLIST --> SADD[Add new service<br/>POST /api/v1/services]
-    SLIST --> SEDIT[Edit existing service<br/>PUT /api/v1/services/:id]
-    SLIST --> SDEL[Delete service<br/>DELETE /api/v1/services/:id]
-    
-    MANAGE -->|Manage Orders| OLIST[/vendor/orders<br/>View incoming orders]
-    OLIST --> OSTATUS[Update order status<br/>PATCH /api/v1/vendors/orders]
-    OSTATUS --> PROGRESS[PENDING -> CONFIRMED -> IN_PROGRESS -> COMPLETED]
-    
-    MANAGE -->|Profile| SETTINGS[/vendor/settings<br/>Update business info]
-    SETTINGS --> PROFILE[PUT /api/v1/vendors/profile<br/>business_name, description, logo]
+flowchart TB
+    START(["Vendor signs in"]) --> VDASH["/vendor/dashboard<br>View stats and recent orders"]
+    VDASH --> MANAGE{"What to do?"}
+    MANAGE -- Manage Services --> SLIST["/vendor/services<br>List all services"]
+    SLIST --> SADD["Add new service<br>POST /api/v1/services"] & SEDIT["Edit existing service<br>PUT /api/v1/services/:id"] & SDEL["Delete service<br>DELETE /api/v1/services/:id"]
+    MANAGE -- Manage Orders --> OLIST["/vendor/orders<br>View incoming orders"]
+    OLIST --> OSTATUS["Update order status<br>PATCH /api/v1/vendors/orders"]
+    OSTATUS --> PROGRESS["PENDING → CONFIRMED → IN_PROGRESS → COMPLETED"]
+    MANAGE -- Profile --> SETTINGS["/vendor/settings<br>Update business information"]
+    SETTINGS --> PROFILE["PUT /api/v1/vendors/profile<br>Business name, description, and logo"]
+
+    style START fill:#FFCDD2
+    style VDASH fill:#FFE0B2
+    style MANAGE fill:#C8E6C9
 ```
 
 **Step-by-step Vendor journey:**
@@ -285,23 +289,24 @@ flowchart TD
 
 ### Admin Flow (Platform Administrator)
 
+
 ```mermaid
-flowchart TD
-    START([Admin signs in]) --> ADASH[/admin/dashboard<br/>Platform overview stats]
-    ADASH --> MANAGE{Admin actions}
-    
-    MANAGE -->|User Management| USERS[/admin/users<br/>GET /api/v1/admin/users]
-    USERS --> UDETAIL[View user details<br/>Activate/deactivate accounts]
-    
-    MANAGE -->|Vendor Management| VENDORS[/admin/vendors<br/>GET /api/v1/admin/vendors]
-    VENDORS --> VERIFY[Verify vendor<br/>PATCH /api/v1/admin/vendors/:id]
-    VERIFY --> VERIFIED[Vendor marked as verified<br/>Appears in public listings]
-    
-    MANAGE -->|Order Oversight| ORDERS[/admin/orders<br/>View all platform orders]
-    ORDERS --> RESOLVE[Resolve disputes<br/>Update order status]
-    
-    MANAGE -->|Platform Stats| STATS[GET /api/v1/admin/stats<br/>Revenue, user count, order volume]
+flowchart TB
+    START(["Admin signs in"]) --> ADASH["/admin/dashboard<br>Platform overview statistics"]
+    ADASH --> MANAGE{"Admin actions"}
+    MANAGE -- User Management --> USERS["/admin/users<br>GET /api/v1/admin/users"]
+    USERS --> UDETAIL["View user details<br>Activate or deactivate accounts"]
+    MANAGE -- Vendor Management --> VENDORS["/admin/vendors<br>GET /api/v1/admin/vendors"]
+    VENDORS --> VERIFY["Verify vendor<br>PATCH /api/v1/admin/vendors/:id"]
+    VERIFY --> VERIFIED["Vendor marked as verified<br>Appears in public listings"]
+    MANAGE -- Order Oversight --> ORDERS["/admin/orders<br>View all platform orders"]
+    ORDERS --> RESOLVE["Resolve disputes<br>Update order status"]
+    MANAGE -- Platform Statistics --> STATS["GET /api/v1/admin/stats<br>Revenue, user count, and order volume"]
+
+    style START fill:#757575
+    style ADASH fill:#BBDEFB
 ```
+
 
 **Step-by-step Admin journey:**
 
